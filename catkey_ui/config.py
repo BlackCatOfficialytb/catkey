@@ -170,10 +170,57 @@ def load_config() -> dict:
         try:
             with open(path, "r", encoding="utf-8") as f:
                 saved = json.load(f)
-            return _deep_merge(DEFAULT_CONFIG, saved)
+            if not isinstance(saved, dict):
+                saved = {}
+            # Force-cast every leaf back to the type of the default so a
+            # hand-edited or attacker-replaced config.json can't smuggle in
+            # unexpected types (e.g. `input_method` as a list).
+            return _coerce(_deep_merge(DEFAULT_CONFIG, saved))
         except Exception:
             pass
     return json.loads(json.dumps(DEFAULT_CONFIG))  # deep copy
+
+
+def _coerce(cfg: dict) -> dict:
+    """Walk `cfg` and force each key to match the type of DEFAULT_CONFIG[key]."""
+    if not isinstance(cfg, dict):
+        return json.loads(json.dumps(DEFAULT_CONFIG))
+    for k, dv in DEFAULT_CONFIG.items():
+        if k not in cfg:
+            continue
+        v = cfg[k]
+        if isinstance(dv, dict):
+            cfg[k] = _coerce(v) if isinstance(v, dict) else json.loads(json.dumps(dv))
+        elif isinstance(dv, bool):
+            cfg[k] = bool(v)
+        elif isinstance(dv, int):
+            try:
+                cfg[k] = int(v)
+            except (TypeError, ValueError):
+                cfg[k] = dv
+        elif isinstance(dv, str):
+            cfg[k] = str(v) if isinstance(v, str) else dv
+        elif isinstance(dv, list):
+            # Coerce list items to plain strings (skipping non-str/non-coercible).
+            out = []
+            if isinstance(v, list):
+                for x in v:
+                    if isinstance(x, str):
+                        s = x
+                    elif isinstance(x, (int, float, bool)):
+                        s = str(x)
+                    else:
+                        continue  # skip dicts/lists/None — they would break call sites
+                    if s:
+                        out.append(s)
+            cfg[k] = out
+        else:
+            cfg[k] = v
+    # Drop unknown keys so they cannot influence downstream code paths.
+    extras = [k for k in cfg if k not in DEFAULT_CONFIG]
+    for k in extras:
+        cfg.pop(k, None)
+    return cfg
 
 
 def save_config(cfg: dict) -> None:
@@ -274,4 +321,3 @@ def _desktop_quote(path: str) -> str:
     Double-quotes are escaped as \\" and the whole arg wrapped in quotes so
     paths containing spaces/specials are treated as a single argument."""
     return '"' + path.replace("\\", "\\\\").replace('"', '\\"') + '"'
-    return False

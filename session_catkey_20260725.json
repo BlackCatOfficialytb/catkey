@@ -1,0 +1,130 @@
+{
+  "session_date": "2026-07-25",
+  "project": "CatKey - Vietnamese Input Method",
+  "repo": "https://github.com/BlackCatOfficialytb/catkey.git",
+  "branch": "main",
+  "commits": [
+    {
+      "hash": "c5ffa64",
+      "message": "feat: User Defined customizer dialog + gitignore updates",
+      "files": [
+        ".gitignore",
+        "catkey_ui/user_defined.py",
+        "catkey_ui/app.py"
+      ]
+    },
+    {
+      "hash": "af24c2c",
+      "message": "feat: User Defined input method customizer dialog (dark theme)",
+      "files": [
+        "catkey_ui/user_defined.py",
+        "catkey_ui/app.py"
+      ]
+    },
+    {
+      "hash": "bd3a965",
+      "message": "fix: backspace recompute, widget (WIP)/(placeholder) labels, UI features",
+      "files": [
+        "catkey_core/windows/catkey_hook.c",
+        "catkey_ui/app.py",
+        "catkey_ui/config.py",
+        "requirements.txt"
+      ]
+    },
+    {
+      "hash": "4f8f581",
+      "message": "feat: exception apps enforcement + auto-uppercase after punctuation",
+      "files": [
+        "catkey_core/catkey_core.def",
+        "catkey_core/windows/catkey_hook.c",
+        "catkey_ui/app.py",
+        "catkey_ui/core.py"
+      ]
+    }
+  ],
+  "core_engine": {
+    "language": "C",
+    "files": [
+      "catkey_core/vietnamese_tep.c",
+      "catkey_core/vietnamese_tep.h",
+      "catkey_core/windows/catkey_hook.c",
+      "catkey_core/catkey_core.def"
+    ],
+    "methods": [
+      "Telex (CATKEY_TEIP=1)",
+      "VNI (CATKEY_VNI=2)",
+      "VIQR (CATKEY_VIQR=3)",
+      "Telex+VNI combined (CATKEY_TEIP_VNI=4)"
+    ],
+    "exports": 14,
+    "unit_tests": 28,
+    "test_status": "all_pass"
+  },
+  "ui": {
+    "language": "Python 3.14",
+    "framework": "PySide6-Essentials",
+    "files": [
+      "catkey_ui/app.py",
+      "catkey_ui/config.py",
+      "catkey_ui/core.py",
+      "catkey_ui/hotkey.py",
+      "catkey_ui/i18n.py",
+      "catkey_ui/conflicts.py",
+      "catkey_ui/user_defined.py"
+    ],
+    "features": {
+      "input_methods": 8,
+      "charsets": 12,
+      "tabs": 7,
+      "shortkeys": 3,
+      "exception_apps": true,
+      "auto_upper_after_punct": true,
+      "language_toggle_en_vi": true,
+      "auto_run_boot": true,
+      "user_defined_customizer": true
+    },
+    "placeholder_widgets": [
+      "Automatically change (Character Set)",
+      "Dark mode (Options > System)",
+      "Macro tab (entire)",
+      "CatKey backend list",
+      "Spelling checkboxes (WIP)",
+      "Compatibility checkboxes (WIP)",
+      "Auto prevent Vietnamese typing (WIP)"
+    ],
+    "unit_tests": 21,
+    "test_status": "all_pass"
+  },
+  "settings_file": "settings.toml",
+  "settings_structure": {
+    "[settings]": {
+      "loaded_preset": "string"
+    },
+    "[user_defined_method_input]": {
+      "key": "action mapping"
+    }
+  },
+  "presets": [
+    "Telex",
+    "VNI",
+    "VIQR",
+    "Microsoft VI Layout",
+    "Telex đơn giản (Simple Telex)",
+    "Telex đơn giản 2 (Simple Telex 2)",
+    "Telex + VNI"
+  ],
+  "tone_diacritic_options": 39,
+  "conflict_detection": {
+    "openkey": true,
+    "unikey": true,
+    "evkey": true,
+    "others": ["gotiengviet", "vietkey", "winvnkey", "ibus-bogo", "ibus-bamboo", "fcitx-unikey"]
+  },
+  "build": {
+    "windows": "build.ps1 (MSVC + MinGW)",
+    "linux": "build.sh (gcc + clang)",
+    "ci": ".github/workflows/build.yml (8-matrix, no test step)",
+    "requirements": "requirements.txt"
+  },
+  "license": "GPL-3.0-or-later with §7 additional terms"
+}

@@ -174,21 +174,57 @@ def save_settings(loaded_preset: str, defined_keys: dict[str, str]) -> None:
     lines.append("")
     lines.append("# General settings for the customizer")
     lines.append("[settings]")
-    lines.append(f'loaded_preset = "{loaded_preset}"  # preset loaded via "Load this typing method"')
+    lines.append(f'loaded_preset = {_toml_str(loaded_preset)}  # preset loaded via "Load this typing method"')
     lines.append("")
     lines.append("# User-defined key mappings")
     lines.append("# Each entry maps a key (letter or digit) to an action (tone/diacritic/character)")
     lines.append("[user_defined_method_input]")
     for key, action in defined_keys.items():
-        # TOML basic string: double-quoted
-        lines.append(f'{key} = "{action}"')
+        # TOML basic string: double-quoted and escaped so user input cannot
+        # break out and inject extra structure into the file.
+        lines.append(f'{_toml_key(str(key))} = {_toml_str(str(action))}')
     if not defined_keys:
-        lines.append("# Add entries like: a = \"Dấu Sắc (Acute)\"")
+        lines.append('# Add entries like: a = "Dấu Sắc (Acute)"')
     lines.append("")
 
     _SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
     with open(_SETTINGS_PATH, "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
+
+
+def _toml_str(s: str) -> str:
+    """Encode `s` as a TOML basic string (double-quoted, escaped)."""
+    out = ['"']
+    for ch in s:
+        cp = ord(ch)
+        if ch == '"':
+            out.append('\\"')
+        elif ch == "\\":
+            out.append("\\\\")
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ch == "\t":
+            out.append("\\t")
+        elif ch == "\b":
+            out.append("\\b")
+        elif ch == "\f":
+            out.append("\\f")
+        elif cp < 0x20 or cp == 0x7F:
+            out.append(f"\\u{cp:04X}")
+        else:
+            out.append(ch)
+    out.append('"')
+    return "".join(out)
+
+
+def _toml_key(k: str) -> str:
+    """Encode a key for a TOML [section] entry. Bare keys may only contain
+    A-Z a-z 0-9 _ -; anything else must be quoted."""
+    if k and all(c.isalnum() or c in ("_", "-") for c in k):
+        return k
+    return _toml_str(k)
 
 
 # ---------------------------------------------------------------------------
@@ -649,6 +685,14 @@ class UserDefinedDialog(QDialog):
 
         if not key:
             QMessageBox.warning(self, "Thiếu thông tin", "Vui lòng nhập phím (Key).")
+            return
+        # Reject keys that contain characters which would break the TOML file
+        # (newline, carriage return, NUL, control chars).
+        if any(ord(c) < 0x20 or ord(c) == 0x7F for c in key):
+            QMessageBox.warning(
+                self, "Phím không hợp lệ",
+                "Phím không được chứa ký tự điều khiển hoặc xuống dòng."
+            )
             return
         if self.cmb_used_for.currentIndex() < 0:
             QMessageBox.warning(self, "Thiếu thông tin", "Vui lòng chọn 'Dùng cho'.")

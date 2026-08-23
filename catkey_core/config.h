@@ -33,7 +33,7 @@
 
 extern int catkey_log_level;
 
-typedef void (*catkey_log_func)(int level, const char *format, ...);
+typedef void (*catkey_log_func)(int level, const char *format, va_list args);
 
 extern catkey_log_func catkey_log_callback;
 

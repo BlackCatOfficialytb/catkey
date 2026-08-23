@@ -177,6 +177,8 @@ def core_available() -> bool:
 
 def convert_word(word: str, method: str) -> str:
     """Convert a word via the C core. method is 'teip', 'vni', 'viqr', 'teip_vni'."""
+    if not isinstance(word, str) or not word:
+        return word if isinstance(word, str) else ""
     if _LIB is None:
         _ensure_core()
     if _LIB is None:
@@ -189,10 +191,12 @@ def convert_word(word: str, method: str) -> str:
         raw = raw[:limit]
         while raw and (raw[-1] & 0xC0) == 0x80:
             raw = raw[:-1]
-    src = raw
+        # If the cut landed on a multi-byte lead, drop it too.
+        while raw and (raw[-1] & 0xC0) == 0xC0 and (raw[-1] & 0xE0) != 0xC0:
+            raw = raw[:-1]
     buf = ctypes.create_string_buffer(_MAX_OUTPUT)
-    n = _LIB.catkey_convert_word(src, buf, _MAX_OUTPUT, m)
-    if n <= 0:
+    n = _LIB.catkey_convert_word(raw, buf, _MAX_OUTPUT, m)
+    if not isinstance(n, int) or n <= 0 or n >= _MAX_OUTPUT:
         return word
     return buf.raw[:n].decode("utf-8", errors="replace")
 
@@ -264,13 +268,24 @@ def hook_set_exception_apps(apps: list) -> None:
     """Set the list of exception app exe names (e.g. ['putty.exe', 'mintty.exe']).
     When the foreground window belongs to one of these, conversion is skipped."""
     if hook_available():
-        s = ",".join(a.strip().lower() for a in apps if a.strip())
-        # EXC_MAX in catkey_hook.c is 512; truncate to prevent overflow
-        encoded = (s.encode("utf-8") if s else b"")
+        # EXE names are ASCII; defensively filter to ASCII + drop empties.
+        cleaned = []
+        for a in apps or []:
+            if not isinstance(a, str):
+                continue
+            name = a.strip().lower()
+            if not name:
+                continue
+            # Exe names are 7-bit ASCII on every supported platform; drop anything
+            # else so a stray non-ASCII entry can't desync the C-side tokenizer.
+            if not all(ord(c) < 128 for c in name):
+                continue
+            cleaned.append(name)
+        s = ",".join(cleaned)
+        encoded = s.encode("ascii", errors="ignore")
+        # EXC_MAX in catkey_hook.c is 512; truncate to prevent overflow.
         if len(encoded) > 510:
             encoded = encoded[:510]
-            while encoded and (encoded[-1] & 0xC0) == 0x80:
-                encoded = encoded[:-1]
         _LIB.catkey_set_exception_apps(encoded)
 
 

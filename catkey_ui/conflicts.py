@@ -45,27 +45,40 @@ def _running_process_names_windows():
         ).stdout
     except Exception:
         return []
+    import csv, io
     names = []
-    for line in out.splitlines():
-        # "name.exe","pid",...
-        if line.startswith('"'):
-            names.append(line.split('","', 1)[0].strip('"').lower())
+    reader = csv.reader(io.StringIO(out))
+    for row in reader:
+        if not row:
+            continue
+        # tasklist CSV: "Image Name","PID","Session Name","Session#","Mem Usage"
+        # Other locales may quote the field names; we want column 0.
+        try:
+            names.append(row[0].strip().lower())
+        except IndexError:
+            continue
     return names
 
 
 def _running_process_names_linux():
     names = []
     try:
-        for pid in os.listdir("/proc"):
-            if not pid.isdigit():
-                continue
-            try:
-                with open(f"/proc/{pid}/comm", "r") as f:
-                    names.append(f.read().strip().lower())
-            except OSError:
-                continue
+        pids = os.listdir("/proc")
     except OSError:
-        pass
+        return names
+    for pid in pids:
+        if not pid.isdigit():
+            continue
+        try:
+            with open(f"/proc/{pid}/comm", "r", encoding="utf-8", errors="replace") as f:
+                name = f.read().strip()
+            # /proc/<pid>/comm is limited to 15 chars by the kernel; clamp our
+            # match set to that bound too so a process with a longer name
+            # cannot trick us via truncation.
+            if name:
+                names.append(name[:15].lower())
+        except OSError:
+            continue
     return names
 
 

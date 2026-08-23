@@ -108,7 +108,7 @@ void catkey_linux_buffer_add(char ch) {
         catkey_linux_buffer_reset();
     }
 
-    s_input_buffer[s_input_length++] = tolower(ch);
+    s_input_buffer[s_input_length++] = (char)tolower((unsigned char)ch);
     s_input_buffer[s_input_length] = '\0';
 
     catkey_log(CATKEY_LOG_DEBUG, "Linux char added: %s", s_input_buffer);

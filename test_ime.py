@@ -1,3 +1,4 @@
+import os
 import sys
 import re
 import random
@@ -13,8 +14,8 @@ except ImportError:
     PYAUTOGUI_AVAILABLE = False
 
 # API Configuration
-API_URL = "https://9router1.blackcatofficial.qzz.io/v1"
-API_KEY = "sk-5ecc2c9f74870499-e0jma6-5e255271"
+API_URL = os.environ.get("CATKEY_API_URL", "")
+API_KEY = os.environ.get("CATKEY_API_KEY", "")
 DEFAULT_MODEL = "mimo-code-free-auto-switcher"
 
 # Full decomposition map of Vietnamese accented characters to (base, modifier, tone)
@@ -29,7 +30,7 @@ CHAR_MAP = {
     'ó': ('o', '', 'sắc'), 'ò': ('o', '', 'huyền'), 'ỏ': ('o', '', 'hỏi'), 'õ': ('o', '', 'ngã'), 'ọ': ('o', '', 'nặng'),
     'ô': ('o', 'hat', ''), 'ố': ('o', 'hat', 'sắc'), 'ồ': ('o', 'hat', 'huyền'), 'ổ': ('o', 'hat', 'hỏi'), 'ỗ': ('o', 'hat', 'ngã'), 'ộ': ('o', 'hat', 'nặng'),
     'ơ': ('o', 'horn', ''), 'ớ': ('o', 'horn', 'sắc'), 'ờ': ('o', 'horn', 'huyền'), 'ở': ('o', 'horn', 'hỏi'), 'ỡ': ('o', 'horn', 'ngã'), 'ợ': ('o', 'horn', 'nặng'),
-    'ú': ('u', '', 'sắc'), 'ù': ('u', '', 'huyền'), 'ủ': ('u', '', 'ngã'), 'ụ': ('u', '', 'nặng'),
+    'ú': ('u', '', 'sắc'), 'ù': ('u', '', 'huyền'), 'ủ': ('u', '', 'hỏi'), 'ũ': ('u', '', 'ngã'), 'ụ': ('u', '', 'nặng'),
     'ư': ('u', 'horn', ''), 'ứ': ('u', 'horn', 'sắc'), 'ừ': ('u', 'horn', 'huyền'), 'ử': ('u', 'horn', 'hỏi'), 'ữ': ('u', 'horn', 'ngã'), 'ự': ('u', 'horn', 'nặng'),
     'ý': ('y', '', 'sắc'), 'ỳ': ('y', '', 'huyền'), 'ỷ': ('y', '', 'hỏi'), 'ỹ': ('y', '', 'ngã'), 'ỵ': ('y', '', 'nặng'),
     'đ': ('d', 'đ', ''),
@@ -43,7 +44,7 @@ CHAR_MAP = {
     'Ó': ('O', '', 'sắc'), 'Ò': ('O', '', 'huyền'), 'Ỏ': ('O', '', 'hỏi'), 'Õ': ('O', '', 'ngã'), 'Ọ': ('O', '', 'nặng'),
     'Ô': ('O', 'hat', ''), 'Ố': ('O', 'hat', 'sắc'), 'Ồ': ('O', 'hat', 'huyền'), 'Ổ': ('O', 'hat', 'hỏi'), 'Ỗ': ('O', 'hat', 'ngã'), 'Ộ': ('O', 'hat', 'nặng'),
     'Ơ': ('O', 'horn', ''), 'Ớ': ('O', 'horn', 'sắc'), 'Ờ': ('O', 'horn', 'huyền'), 'Ở': ('O', 'horn', 'hỏi'), 'Ỡ': ('O', 'horn', 'ngã'), 'Ợ': ('O', 'horn', 'nặng'),
-    'Ú': ('U', '', 'sắc'), 'Ù': ('U', '', 'huyền'), 'Ủ': ('U', '', 'ngã'), 'Ụ': ('U', '', 'nặng'),
+    'Ú': ('U', '', 'sắc'), 'Ù': ('U', '', 'huyền'), 'Ủ': ('U', '', 'hỏi'), 'Ũ': ('U', '', 'ngã'), 'Ụ': ('U', '', 'nặng'),
     'Ư': ('U', 'horn', ''), 'Ứ': ('U', 'horn', 'sắc'), 'Ừ': ('U', 'horn', 'huyền'), 'Ử': ('U', 'horn', 'hỏi'), 'Ữ': ('U', 'horn', 'ngã'), 'Ự': ('U', 'horn', 'nặng'),
     'Ý': ('Y', '', 'sắc'), 'Ỳ': ('Y', '', 'huyền'), 'Ỷ': ('Y', '', 'hỏi'), 'Ỹ': ('Y', '', 'ngã'), 'Ỵ': ('Y', '', 'nặng'),
     'Đ': ('D', 'đ', ''),
@@ -75,6 +76,22 @@ def copy_to_clipboard(text):
 
 def get_random_vietnamese_paragraph():
     """Fetches a custom paragraph from the specified API with local fail-safes."""
+    if not API_URL or not API_KEY:
+        print("[-] API credentials not configured. Set CATKEY_API_URL and CATKEY_API_KEY env vars.")
+        print("[!] Using local fallback paragraph...")
+        fallback_paragraphs = [
+            "Hôm nay trời rất đẹp, nắng ấm áp lan tỏa khắp nẻo đường của thành phố Đà Nẵng. "
+            "Tôi thích ngồi ở một quán cà phê vỉa hè để ngắm dòng người qua lại, nhâm nhi tách cà phê sữa đá đậm đà. "
+            "Cuộc sống trôi qua thật bình yên và nhẹ nhàng, mang lại cảm giác dễ chịu sau những ngày làm việc vất vả.",
+            "Công nghệ thông tin đang ngày càng phát triển mạnh mẽ và thay đổi cuộc sống của chúng ta từng giờ. "
+            "Các lập trình viên luôn nỗ lực không ngừng để tạo ra những sản phẩm phần mềm chất lượng cao, phục vụ cộng đồng. "
+            "Việc tối ưu hóa công cụ gõ tiếng Việt là bước đi quan trọng giúp nâng cao trải nghiệm người dùng trong nước.",
+            "Rừng vàng biển bạc là những món quà tuyệt vời mà thiên nhiên đã ban tặng cho đất nước Việt Nam. "
+            "Chúng ta cần chung tay bảo vệ môi trường, hạn chế rác thải nhựa để giữ gìn màu xanh tươi đẹp này. "
+            "Mỗi hành động nhỏ hôm nay đều góp phần mang lại tương lai tươi sáng và bền vững cho thế hệ mai sau."
+        ]
+        return random.choice(fallback_paragraphs)
+
     print("\n[~] Connecting to the LLM API to generate a paragraph...")
     headers = {
         "Authorization": f"Bearer {API_KEY}",

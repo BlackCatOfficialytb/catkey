@@ -56,7 +56,7 @@ $Locales = Join-Path $Root 'locales'
 
 # Prefer the project venv's python if not overridden.
 if (-not $Python) {
-    $venvPy = Join-Path $Root '..\.venv\Scripts\python.exe'
+    $venvPy = Join-Path $Root '.venv\Scripts\python.exe'
     $Python = (Test-Path $venvPy) ? (Resolve-Path $venvPy).Path : 'python'
 }
 

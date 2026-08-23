@@ -14,3 +14,8 @@ EXPORTS
     catkey_set_exception_apps
     catkey_set_auto_upper
     catkey_is_running
+    catkey_set_check_spelling
+    catkey_set_auto_restore
+    catkey_set_allow_fwjz
+    catkey_set_free_marking
+    catkey_set_modern_style

@@ -458,6 +458,14 @@ class MainWindow(QMainWindow):
             if self.backend_list.item(i).data(Qt.UserRole) == ck.get("method"):
                 self.backend_list.setCurrentRow(i)
                 break
+        # Sanitize loaded exception list so a tampered config cannot smuggle
+        # in non-ASCII chars or stray commas that would desync the C side.
+        raw_exc = c.get("exception_apps", []) or []
+        clean_exc = [str(x).strip() for x in raw_exc
+                     if isinstance(x, str) and x.strip()
+                     and all(ord(ch) < 128 and ch != "," for ch in x.strip())]
+        if clean_exc != raw_exc:
+            c["exception_apps"] = clean_exc
         self._update_preview()
 
     def _collect(self) -> dict:
@@ -548,7 +556,12 @@ class MainWindow(QMainWindow):
         from PySide6.QtWidgets import QInputDialog
         name, ok = QInputDialog.getText(self, "Add exception", "Application executable:")
         if ok and name.strip():
-            self.exc_list.addItem(name.strip())
+            # Restrict to ASCII so a malicious or accidental entry cannot
+            # desync the C-side comma tokenizer or slip a wildcard through.
+            cleaned = name.strip()
+            if not all(ord(c) < 128 and c not in (",", "\0") for c in cleaned):
+                return
+            self.exc_list.addItem(cleaned)
             self._save_now()
 
     def _remove_exception(self):

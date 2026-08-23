@@ -26,6 +26,9 @@
 /* From vietnamese_tep.c */
 int catkey_convert_word(const char *word, char *output, int max_len, int method);
 
+/* Forward decl so catkey_start() can call catkey_stop() below. */
+__declspec(dllexport) void catkey_stop(void);
+
 #define CATKEY_TELEX 1
 #define CATKEY_VNI   2
 #define CATKEY_VIQR  3
@@ -35,6 +38,7 @@ int catkey_convert_word(const char *word, char *output, int max_len, int method)
 static HHOOK   g_hook = NULL;
 static DWORD   g_thread_id = 0;
 static HANDLE  g_thread = NULL;
+static HANDLE  g_hook_ready = NULL;  /* signaled once the hook is installed */
 static volatile LONG g_enabled = 1;
 static volatile LONG g_method  = CATKEY_TELEX;
 
@@ -44,7 +48,7 @@ static volatile LONG g_method  = CATKEY_TELEX;
 static volatile LONG g_toggle_vk   = 0;
 static volatile LONG g_toggle_mods = 1 | 2;   /* Ctrl+Shift */
 static volatile LONG g_toggled_state = 1;     /* mirrors g_enabled for polling */
-static int g_combo_latch = 0;                 /* prevents repeat while held */
+static volatile LONG g_combo_latch = 0;       /* prevents repeat while held */
 
 /* Restore hotkey: re-type the original (un-converted) word. vk=0 disables. */
 static volatile LONG g_restore_vk   = 0;
@@ -55,13 +59,23 @@ static volatile LONG g_reset_vk   = 0;
 static volatile LONG g_reset_mods = 0;
 
 /* Exception apps: comma-separated lowercase exe names.  When the foreground
- * window belongs to one of these, conversion is skipped (keys pass through). */
+ * window belongs to one of these, conversion is skipped (keys pass through).
+ *
+ * The buffer is mutated by the Python UI thread (catkey_set_exception_apps)
+ * and read by the LL-hook thread (is_exception_app).  We protect it with a
+ * CRITICAL_SECTION so the writer can never leave the reader looking at a
+ * half-updated comma-separated list. */
 #define EXC_MAX 512
 static char  g_exceptions[EXC_MAX];
 static int   g_exc_len = 0;
 static DWORD g_last_fg_pid = 0;
-static HWND  g_last_fg_hwnd = NULL;
+/* Cached foreground-window HWND. Pointer-sized; read by the hook thread and
+ * written by the UI thread (catkey_set_exception_apps invalidates it).  Marked
+ * volatile to prevent the compiler from caching it across calls. */
+static volatile HWND  g_last_fg_hwnd = NULL;
 static int   g_last_in_exc = 0;  /* cached: is current fg app in exception list? */
+static CRITICAL_SECTION g_exc_lock;
+static int   g_exc_lock_init = 0;
 
 /* Current word buffer: the raw keys the user typed (ASCII), plus the number
  * of on-screen characters we last produced (so we know how many to delete). */
@@ -89,16 +103,19 @@ static int is_exception_app(void) {
     g_last_fg_hwnd = fg;
     g_last_fg_pid = pid;
 
-    if (g_exc_len == 0) { g_last_in_exc = 0; return 0; }
+    if (!g_exc_lock_init) { g_last_in_exc = 0; return 0; }
+    EnterCriticalSection(&g_exc_lock);
+    int local_len = g_exc_len;
+    if (local_len == 0) { g_last_in_exc = 0; LeaveCriticalSection(&g_exc_lock); return 0; }
 
     /* Get the exe name for this PID. */
     HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (!proc) { g_last_in_exc = 0; return 0; }
+    if (!proc) { g_last_in_exc = 0; LeaveCriticalSection(&g_exc_lock); return 0; }
     wchar_t wname[MAX_PATH];
     DWORD wname_len = MAX_PATH;
     int ok = QueryFullProcessImageNameW(proc, 0, wname, &wname_len);
     CloseHandle(proc);
-    if (!ok) { g_last_in_exc = 0; return 0; }
+    if (!ok) { g_last_in_exc = 0; LeaveCriticalSection(&g_exc_lock); return 0; }
 
     /* Extract just the filename portion and lowercase it. */
     wchar_t *slash = wcsrchr(wname, L'\\');
@@ -108,23 +125,28 @@ static int is_exception_app(void) {
     for (i = 0; leaf[i] && i < MAX_PATH - 1; i++)
         name[i] = (char)towlower(leaf[i]);
     name[i] = 0;
+    int name_len = (int)strlen(name);
 
-    /* Check if name appears in the comma-separated exception list. */
+    /* Check if name appears in the comma-separated exception list.
+     * Empty entries (e.g. trailing ",," or leading ",") are skipped so an
+     * empty entry cannot trivially match any name. */
     const char *p = g_exceptions;
-    while (*p) {
+    int match = 0;
+    while (*p && p < g_exceptions + local_len) {
         /* skip leading commas */
         while (*p == ',') p++;
-        if (!*p) break;
+        if (!*p || p >= g_exceptions + local_len) break;
         int len = 0;
-        while (p[len] && p[len] != ',') len++;
-        if (len == (int)strlen(name) && _strnicmp(p, name, len) == 0) {
-            g_last_in_exc = 1;
-            return 1;
+        while (p[len] && p[len] != ',' && (p + len) < g_exceptions + local_len) len++;
+        if (len > 0 && len == name_len && _strnicmp(p, name, len) == 0) {
+            match = 1;
+            break;
         }
         p += len;
     }
-    g_last_in_exc = 0;
-    return 0;
+    g_last_in_exc = match;
+    LeaveCriticalSection(&g_exc_lock);
+    return match;
 }
 
 /* Count UTF-16 code units needed for a UTF-8 string (BMP chars = 1 unit;
@@ -145,6 +167,12 @@ static int char_units(char ch) {
 /* Send `count` backspaces then the wide string `w`. */
 static void rewrite(int backspaces, const wchar_t *w) {
     int wlen = utf16_units(w);
+    /* Cap to a sane upper bound so a corrupted g_shown_units cannot make us
+     * allocate gigabytes or pass a negative size to SendInput. */
+    if (backspaces < 0) backspaces = 0;
+    if (backspaces > 1024) backspaces = 1024;
+    if (wlen < 0) wlen = 0;
+    if (wlen > 1024) wlen = 1024;
     int total = backspaces * 2 + wlen * 2;
     if (total <= 0) return;
 
@@ -257,8 +285,8 @@ static LRESULT CALLBACK ll_proc(int nCode, WPARAM wParam, LPARAM lParam) {
         } else {
             combo = mods_ok && (vk == (DWORD)tvk);
         }
-        if (combo && !g_combo_latch) {
-            g_combo_latch = 1;
+        if (combo && !InterlockedOr(&g_combo_latch, 0)) {
+            InterlockedExchange(&g_combo_latch, 1);
             LONG cur = InterlockedOr(&g_enabled, 0);
             InterlockedExchange(&g_enabled, cur ? 0 : 1);
             InterlockedExchange(&g_toggled_state, cur ? 0 : 1);
@@ -273,7 +301,7 @@ static LRESULT CALLBACK ll_proc(int nCode, WPARAM wParam, LPARAM lParam) {
             vk == VK_SHIFT   || vk == VK_LSHIFT   || vk == VK_RSHIFT   ||
             vk == VK_MENU    || vk == VK_LMENU    || vk == VK_RMENU    ||
             (tvk != 0 && vk == (DWORD)tvk)) {
-            g_combo_latch = 0;
+            InterlockedExchange(&g_combo_latch, 0);
         }
     }
 
@@ -449,6 +477,9 @@ static DWORD WINAPI hook_thread(LPVOID param) {
     (void)param;
     g_hook = SetWindowsHookExW(WH_KEYBOARD_LL, ll_proc, GetModuleHandleW(NULL), 0);
     if (!g_hook) return 1;
+    /* Signal the caller that the hook is now live so a subsequent
+     * catkey_stop() will not race the install. */
+    if (g_hook_ready) SetEvent(g_hook_ready);
 
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0)) {
@@ -461,9 +492,30 @@ static DWORD WINAPI hook_thread(LPVOID param) {
 
 __declspec(dllexport) int catkey_start(void) {
     if (g_thread) return 1; /* already running */
+    if (!g_exc_lock_init) {
+        InitializeCriticalSection(&g_exc_lock);
+        g_exc_lock_init = 1;
+    }
     reset_word();
     g_thread = CreateThread(NULL, 0, hook_thread, NULL, 0, &g_thread_id);
-    return g_thread != NULL;
+    if (!g_thread) {
+        /* Clean up the lock so a retry can re-init cleanly. */
+        DeleteCriticalSection(&g_exc_lock);
+        g_exc_lock_init = 0;
+        return 0;
+    }
+    /* Wait until the hook thread has actually installed the hook so that a
+     * subsequent catkey_stop() will not race against the install. */
+    HANDLE ready = CreateEventW(NULL, TRUE, FALSE, NULL);
+    g_hook_ready = ready;
+    if (WaitForSingleObject(ready, 2000) == WAIT_TIMEOUT) {
+        /* Hook didn't install in time; stop cleanly. */
+        catkey_stop();
+        return 0;
+    }
+    CloseHandle(ready);
+    g_hook_ready = NULL;
+    return 1;
 }
 
 __declspec(dllexport) void catkey_stop(void) {
@@ -475,6 +527,10 @@ __declspec(dllexport) void catkey_stop(void) {
         g_thread_id = 0;
     }
     reset_word();
+    if (g_exc_lock_init) {
+        DeleteCriticalSection(&g_exc_lock);
+        g_exc_lock_init = 0;
+    }
 }
 
 __declspec(dllexport) void catkey_set_enabled(int on) {
@@ -516,18 +572,49 @@ __declspec(dllexport) void catkey_set_reset_key(int vk, int mods) {
 
 /* Set the comma-separated list of exception app exe names (lowercase).
  * When the foreground window belongs to one of these, conversion is skipped.
- * Passing NULL or "" clears the list. Thread-safe via g_exceptions copy. */
+ * Passing NULL or "" clears the list. Thread-safe via g_exc_lock. */
 __declspec(dllexport) void catkey_set_exception_apps(const char *apps) {
+    if (!g_exc_lock_init) {
+        InitializeCriticalSection(&g_exc_lock);
+        g_exc_lock_init = 1;
+    }
+    EnterCriticalSection(&g_exc_lock);
+    g_exceptions[0] = 0;
     g_exc_len = 0;
-    g_last_fg_hwnd = NULL;  /* invalidate cache */
-    if (!apps || !*apps) { g_exceptions[0] = 0; return; }
-    int len = (int)strlen(apps);
-    if (len >= EXC_MAX) len = EXC_MAX - 1;
-    memcpy(g_exceptions, apps, len);
-    g_exceptions[len] = 0;
-    g_exc_len = len;
-    /* Lowercase the whole buffer for case-insensitive matching. */
-    for (int i = 0; i < len; i++) g_exceptions[i] = (char)tolower((unsigned char)g_exceptions[i]);
+    if (apps && *apps) {
+        int len = (int)strlen(apps);
+        if (len >= EXC_MAX) len = EXC_MAX - 1;
+        /* Only accept ASCII exe names so a stray non-ASCII byte cannot
+         * desync the comma tokenizer in is_exception_app. */
+        int kept = 0;
+        for (int i = 0; i < len; i++) {
+            unsigned char c = (unsigned char)apps[i];
+            if (c < 0x20 || c >= 0x7F) continue;  /* drop control / non-ASCII */
+            g_exceptions[kept++] = (char)tolower(c);
+        }
+        /* Strip empty entries (consecutive commas, leading/trailing commas)
+         * by collapsing runs of commas in place. */
+        int w = 0;
+        int prev_was_comma = 1;  /* start as if there was a leading comma */
+        for (int i = 0; i < kept; i++) {
+            char c = g_exceptions[i];
+            if (c == ',') {
+                if (prev_was_comma) continue;  /* drop run */
+                g_exceptions[w++] = c;
+                prev_was_comma = 1;
+            } else {
+                g_exceptions[w++] = c;
+                prev_was_comma = 0;
+            }
+        }
+        /* Trim trailing comma if any. */
+        while (w > 0 && g_exceptions[w - 1] == ',') w--;
+        g_exceptions[w] = 0;
+        g_exc_len = w;
+    }
+    LeaveCriticalSection(&g_exc_lock);
+    /* Invalidate the cache so the next keystroke re-evaluates. */
+    g_last_fg_hwnd = NULL;
 }
 
 /* Enable/disable auto-uppercase after sentence-ending punctuation. */

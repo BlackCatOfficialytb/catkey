@@ -140,8 +140,18 @@ static int is_vowel(char c) {
     return c=='a'||c=='e'||c=='i'||c=='o'||c=='u'||c=='y';
 }
 
-/* Uppercase a UTF-8 Vietnamese string in place is complex; instead we track
- * caps per output char at emit time via a simple ASCII fallback. */
+/* Configuration flags for spelling and styling */
+static int g_check_spelling = 1;
+static int g_auto_restore = 1;
+static int g_allow_fwjz = 0;
+static int g_free_marking = 0;
+static int g_modern_style = 1;
+
+void catkey_set_check_spelling(int on) { g_check_spelling = on; }
+void catkey_set_auto_restore(int on)  { g_auto_restore = on; }
+void catkey_set_allow_fwjz(int on)    { g_allow_fwjz = on; }
+void catkey_set_free_marking(int on)  { g_free_marking = on; }
+void catkey_set_modern_style(int on)  { g_modern_style = on; }
 
 /*
  * Word-level Telex conversion.
@@ -157,6 +167,88 @@ typedef struct {
     int  is_dstroke; /* d -> đ */
     int  upper;
 } Letter;
+
+/* Check if the current letter sequence follows valid Vietnamese spelling */
+static int check_vietnamese_spelling(const Letter *ls, int n) {
+    if (!g_check_spelling || n <= 0) return 1;
+
+    int v_start = -1, v_end = -1;
+    for (int i = 0; i < n; i++) {
+        if (ls[i].is_vowel) {
+            if (v_start == -1) v_start = i;
+            v_end = i;
+        }
+    }
+
+    if (v_start == -1) return 1; /* Pure consonants or d-stroke, allow */
+
+    /* Ensure no non-vowels exist inside the vowel cluster */
+    for (int i = v_start; i <= v_end; i++) {
+        if (!ls[i].is_vowel) return 0;
+    }
+
+    /* Extract initial consonant string */
+    char init[8] = {0};
+    int init_len = 0;
+    for (int i = 0; i < v_start && init_len < 7; i++) {
+        init[init_len++] = ls[i].c;
+    }
+
+    /* Extract final consonant string */
+    char fin[8] = {0};
+    int fin_len = 0;
+    for (int i = v_end + 1; i < n && fin_len < 7; i++) {
+        fin[fin_len++] = ls[i].c;
+    }
+
+    /* Validate initial consonant */
+    if (init_len > 0) {
+        /* Special case: "q" followed by "u" vowel -> treat as "qu" */
+        if (init_len == 1 && init[0] == 'q' && v_start > 0 && ls[1].c == 'u' && ls[1].is_vowel) {
+            strcpy(init, "qu");
+            init_len = 2;
+        }
+        static const char *valid_init[] = {
+            "b", "c", "ch", "d", "g", "gh", "gi", "h", "k", "kh",
+            "l", "m", "n", "nh", "ng", "ngh", "p", "ph", "qu", "r",
+            "s", "t", "th", "tr", "v", "x"
+        };
+        int ok = 0;
+        int num_init = sizeof(valid_init) / sizeof(valid_init[0]);
+        for (int i = 0; i < num_init; i++) {
+            if (strcmp(init, valid_init[i]) == 0) { ok = 1; break; }
+        }
+
+        if (!ok && g_allow_fwjz) {
+            ok = 1;
+            for (int i = 0; i < init_len; i++) {
+                char c = init[i];
+                if (c != 'f' && c != 'w' && c != 'j' && c != 'z' &&
+                    c != 'b' && c != 'c' && c != 'h' && c != 'd' && c != 'g' &&
+                    c != 'k' && c != 'l' && c != 'm' && c != 'n' && c != 'p' &&
+                    c != 'q' && c != 'r' && c != 's' && c != 't' && c != 'v' && c != 'x') {
+                    ok = 0; break;
+                }
+            }
+        }
+        if (!ok) return 0;
+    }
+
+    /* Validate final consonant */
+    if (fin_len > 0) {
+        static const char *valid_fin[] = {
+            "c", "ch", "m", "n", "ng", "nh", "p", "t"
+        };
+        int ok = 0;
+        int num_fin = sizeof(valid_fin) / sizeof(valid_fin[0]);
+        for (int i = 0; i < num_fin; i++) {
+            if (strcmp(fin, valid_fin[i]) == 0) { ok = 1; break; }
+        }
+        if (!ok) return 0;
+    }
+
+    return 1;
+}
 
 static int emit_letters(Letter *ls, int n, char *out, int max) {
     int p = 0;
@@ -201,6 +293,11 @@ static int tone_vowel_index(Letter *ls, int n) {
     int end = -1;
     for (int i = n - 1; i >= 0; i--) { if (ls[i].is_vowel) { end = i; break; } }
     if (end < 0) return -1;
+
+    if (g_free_marking) {
+        return end;
+    }
+
     int start = end;
     while (start - 1 >= 0 && ls[start - 1].is_vowel) start--;
 
@@ -242,7 +339,7 @@ static int tone_vowel_index(Letter *ls, int n) {
     char c1 = ls[start].c;
     char c2 = ls[end].c;
     if ((c1 == 'o' && c2 == 'a') || (c1 == 'o' && c2 == 'e') || (c1 == 'u' && c2 == 'y')) {
-        return end; /* oa, oe, uy -> 2nd vowel */
+        return g_modern_style ? end : start; /* oa, oe, uy -> 2nd vowel (modern) or 1st vowel (classic) */
     }
 
     return start;   /* default open diphthong: 1st vowel */
@@ -262,7 +359,8 @@ static int tone_from_telex(char c) {
 static int convert_telex(const char *in, char *out, int max) {
     Letter ls[64];
     int n = 0;
-    for (const char *p = in; *p && n < 63; p++) {
+    if (!in || !out || max < 1) return 0;
+    for (const char *p = in; *p && n < (int)(sizeof(ls)/sizeof(ls[0])) - 1; p++) {
         char c = *p;
         char lc = (char)tolower((unsigned char)c);
         int upper = isupper((unsigned char)c) ? 1 : 0;
@@ -335,6 +433,15 @@ static int convert_telex(const char *in, char *out, int max) {
         ls[n].upper = upper;
         n++;
     }
+    if (g_check_spelling && !check_vietnamese_spelling(ls, n)) {
+        if (g_auto_restore) {
+            int L = (int)strlen(in);
+            if (L >= max) L = max - 1;
+            memcpy(out, in, L);
+            out[L] = 0;
+            return L;
+        }
+    }
     return emit_letters(ls, n, out, max);
 }
 
@@ -352,7 +459,8 @@ static int vni_tone(char c) {
 static int convert_vni(const char *in, char *out, int max) {
     Letter ls[64];
     int n = 0;
-    for (const char *p = in; *p && n < 63; p++) {
+    if (!in || !out || max < 1) return 0;
+    for (const char *p = in; *p && n < (int)(sizeof(ls)/sizeof(ls[0])) - 1; p++) {
         char c = *p;
         char lc = (char)tolower((unsigned char)c);
         int upper = isupper((unsigned char)c) ? 1 : 0;
@@ -400,6 +508,15 @@ static int convert_vni(const char *in, char *out, int max) {
         ls[n].upper = upper;
         n++;
     }
+    if (g_check_spelling && !check_vietnamese_spelling(ls, n)) {
+        if (g_auto_restore) {
+            int L = (int)strlen(in);
+            if (L >= max) L = max - 1;
+            memcpy(out, in, L);
+            out[L] = 0;
+            return L;
+        }
+    }
     return emit_letters(ls, n, out, max);
 }
 
@@ -417,7 +534,8 @@ static int convert_vni(const char *in, char *out, int max) {
 static int convert_viqr(const char *in, char *out, int max) {
     Letter ls[64];
     int n = 0;
-    for (const char *p = in; *p && n < 63; p++) {
+    if (!in || !out || max < 1) return 0;
+    for (const char *p = in; *p && n < (int)(sizeof(ls)/sizeof(ls[0])) - 1; p++) {
         char c = *p;
 
         /* Modifier characters: apply to last vowel */
@@ -471,6 +589,15 @@ static int convert_viqr(const char *in, char *out, int max) {
         ls[n].upper = isupper((unsigned char)c) ? 1 : 0;
         n++;
     }
+    if (g_check_spelling && !check_vietnamese_spelling(ls, n)) {
+        if (g_auto_restore) {
+            int L = (int)strlen(in);
+            if (L >= max) L = max - 1;
+            memcpy(out, in, L);
+            out[L] = 0;
+            return L;
+        }
+    }
     return emit_letters(ls, n, out, max);
 }
 
@@ -488,18 +615,19 @@ static int convert_viqr(const char *in, char *out, int max) {
 static int convert_teip_vni(const char *in, char *out, int max) {
     Letter ls[64];
     int n = 0;
-    for (const char *p = in; *p && n < 63; p++) {
+    if (!in || !out || max < 1) return 0;
+    for (const char *p = in; *p && n < (int)(sizeof(ls)/sizeof(ls[0])) - 1; p++) {
         char c = *p;
         char lc = (char)tolower((unsigned char)c);
         int upper = isupper((unsigned char)c) ? 1 : 0;
 
         /* VNI digit rules */
-        int t = vni_tone(lc);
-        if (t >= 0) {
-            int vi = tone_vowel_index(ls, n);
-            if (vi >= 0) { ls[vi].tone = t; continue; }
-        }
         if (lc >= '0' && lc <= '9') {
+            int t = vni_tone(lc);
+            if (t >= 0) {
+                int vi = tone_vowel_index(ls, n);
+                if (vi >= 0) { ls[vi].tone = t; continue; }
+            }
             if (lc == '6') {
                 int vi = last_vowel_index(ls, n);
                 if (vi >= 0 && (ls[vi].c=='a'||ls[vi].c=='e'||ls[vi].c=='o')) { ls[vi].variant = 1; continue; }
@@ -519,9 +647,10 @@ static int convert_teip_vni(const char *in, char *out, int max) {
                 }
                 continue;
             } else if (lc == '0') {
-                continue; /* remove tone marker */
+                int vi = tone_vowel_index(ls, n);
+                if (vi >= 0) { ls[vi].tone = T_NONE; continue; }
             }
-            /* fall through: digit not consumed as a mark -> normal letter */
+            continue; /* unknown digit: consume but don't add to buffer */
         }
 
         /* Telex dd -> đ */
@@ -578,6 +707,15 @@ static int convert_teip_vni(const char *in, char *out, int max) {
         ls[n].is_dstroke = 0;
         ls[n].upper = upper;
         n++;
+    }
+    if (g_check_spelling && !check_vietnamese_spelling(ls, n)) {
+        if (g_auto_restore) {
+            int L = (int)strlen(in);
+            if (L >= max) L = max - 1;
+            memcpy(out, in, L);
+            out[L] = 0;
+            return L;
+        }
     }
     return emit_letters(ls, n, out, max);
 }

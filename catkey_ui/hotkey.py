@@ -31,6 +31,8 @@ def _parse(combo: str):
     """Return (set_of_required_mod_names, optional_letter_or_None)."""
     mods = set()
     letter = None
+    if not isinstance(combo, str):
+        combo = ""
     for part in (combo or "").split("+"):
         p = part.strip().lower()
         if p in ("ctrl", "control"):

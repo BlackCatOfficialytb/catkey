@@ -111,6 +111,8 @@ def _parse_po(path: Path) -> dict:
 def set_language(lang: str) -> None:
     """Load the catalog for `lang`. Falls back to source (English) msgids."""
     global _current, _translation
+    if not isinstance(lang, str):
+        lang = LANG_EN
     _current = lang if lang in (LANG_EN, LANG_VI) else LANG_EN
     if _current == LANG_EN:
         _translation = gettext.NullTranslations()
@@ -126,7 +128,7 @@ def set_language(lang: str) -> None:
     po = _LOCALE_DIR / _current / "LC_MESSAGES" / (_DOMAIN + ".po")
     try:
         _translation = _PoTranslations(_parse_po(po))
-    except (OSError, FileNotFoundError):
+    except (OSError, FileNotFoundError, UnicodeDecodeError):
         _translation = gettext.NullTranslations()
 
 
