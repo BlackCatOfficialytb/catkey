@@ -23,6 +23,7 @@ int catkey_hotkey_reset = CATKEY_HOTKEY_RESET;
 
 HHOOK g_hKeyboardHook = NULL;
 HHOOK g_hMouseHook = NULL;
+HHOOK g_hGetMessageHook = NULL;
 
 char g_input_buffer[CATKEY_INPUT_BUFFER_SIZE];
 int g_input_length = 0;
@@ -36,6 +37,7 @@ static int is_terminator_key(DWORD vkCode);
 static int is_vietnamese_char(char ch);
 static void process_character_input(char ch);
 static void process_inline_buffer(void);
+static LRESULT CALLBACK catkey_getmsg_hook_proc(int nCode, WPARAM wParam, LPARAM lParam);
 
 /*
  * Initialize Windows hooks
@@ -53,6 +55,21 @@ int catkey_windows_init(void) {
         return -1;
     }
 
+    /* Install WH_GETMESSAGE hook to detect mouse clicks for composition reset */
+    g_hGetMessageHook = SetWindowsHookEx(
+        WH_GETMESSAGE,
+        catkey_getmsg_hook_proc,
+        GetModuleHandle(NULL),
+        GetCurrentThreadId()
+    );
+
+    if (g_hGetMessageHook == NULL) {
+        catkey_log(CATKEY_LOG_ERROR, "Failed to install getmessage hook (error %lu)", GetLastError());
+        /* Non-fatal, continue without it */
+    } else {
+        catkey_log(CATKEY_LOG_INFO, "Windows getmessage hook installed successfully");
+    }
+
     catkey_log(CATKEY_LOG_INFO, "Windows keyboard hook installed successfully");
     return 0;
 }
@@ -68,6 +85,10 @@ int catkey_windows_cleanup(void) {
     if (g_hMouseHook) {
         UnhookWindowsHookEx(g_hMouseHook);
         g_hMouseHook = NULL;
+    }
+    if (g_hGetMessageHook) {
+        UnhookWindowsHookEx(g_hGetMessageHook);
+        g_hGetMessageHook = NULL;
     }
 
     catkey_log(CATKEY_LOG_INFO, "Windows hooks removed");
@@ -254,6 +275,23 @@ static int is_vietnamese_char(char ch) {
     static const char *vowels = "aăâeêioôơuưy";
     const char *p = strchr(vowels, tolower(ch));
     return (p != NULL);
+}
+
+/*
+ * GetMessage hook callback - detect mouse clicks to reset composition
+ * This mimics EVKey's behavior of resetting composition on mouse clicks
+ */
+LRESULT CALLBACK catkey_getmsg_hook_proc(int nCode, WPARAM wParam, LPARAM lParam) {
+    if (nCode >= 0 && wParam == PM_REMOVE) {
+        MSG *msg = (MSG *)lParam;
+        
+        if (msg->message == WM_LBUTTONDOWN || msg->message == WM_RBUTTONDOWN) {
+            /* Left or right mouse button down - reset input buffer */
+            catkey_reset_input_buffer();
+        }
+    }
+
+    return CallNextHookEx(g_hGetMessageHook, nCode, wParam, lParam);
 }
 
 #endif /* _WIN32 */

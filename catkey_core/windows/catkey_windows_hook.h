@@ -37,6 +37,7 @@ extern int catkey_hotkey_reset;
 /* Hook procedure IDs */
 extern HHOOK g_hKeyboardHook;
 extern HHOOK g_hMouseHook;
+extern HHOOK g_hGetMessageHook;
 
 /* Input buffer */
 extern char g_input_buffer[CATKEY_INPUT_BUFFER_SIZE];
@@ -50,6 +51,7 @@ void catkey_windows_set_mode(catkey_input_mode_t mode);
 /* Hook callbacks */
 LRESULT CALLBACK catkey_kbd_hook_proc(int nCode, WPARAM wParam, LPARAM lParam);
 LRESULT CALLBACK catkey_mouse_hook_proc(int nCode, WPARAM wParam, LPARAM lParam);
+LRESULT CALLBACK catkey_getmsg_hook_proc(int nCode, WPARAM wParam, LPARAM lParam);
 
 /* Internal input processing */
 void catkey_process_input_buffer(void);

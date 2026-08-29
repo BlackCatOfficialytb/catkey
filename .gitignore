@@ -43,3 +43,9 @@ temp_check.txt
 .idea/
 .DS_Store
 Thumbs.db
+
+# Cache & Testing
+.pytest_cache/
+
+# AI Tools
+.claude/
